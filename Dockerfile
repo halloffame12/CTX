@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:20-slim
 
 # CTX is distributed as the ctxai-cli npm package and launched over stdio
 # (see server.json). This image mirrors that launch command so Glama (and any
