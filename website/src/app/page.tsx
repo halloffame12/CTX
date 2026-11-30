@@ -34,7 +34,7 @@ const jsonLd = {
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   license: "https://github.com/halloffame12/CTX/blob/main/LICENSE",
   author: { "@type": "Person", name: "Sumit Chauhan", url: "https://github.com/halloffame12" },
-  softwareVersion: "0.1.6",
+  softwareVersion: "0.1.7",
   codeRepository: "https://github.com/halloffame12/CTX",
 };
 
@@ -161,7 +161,7 @@ export default function Home() {
               <div>
                 <p className="inline-flex items-center gap-2 rounded border border-line bg-surface px-3 py-1 font-mono text-[11px] text-ink-soft">
                   <span className="size-1.5 rounded-full bg-accent" aria-hidden />
-                  local code graph / ai context engine · v0.1.6 · MIT
+                  local code graph / ai context engine · v0.1.7 · MIT
                 </p>
                 <h1 className="mt-6 text-[clamp(2.25rem,5vw+0.5rem,4.5rem)] font-bold leading-[1.05] tracking-tight text-ink">
                   AI agents hallucinate code.{" "}
@@ -645,7 +645,7 @@ Context budget: 1,842 / 12,000 tokens`}
               <CodeBlock
                 title="1 · install"
                 code={`npm install -g ctxai-cli
-ctx --version   # → 0.1.6`}
+ctx --version   # → 0.1.7`}
               />
               <CodeBlock
                 title="2 · index"
