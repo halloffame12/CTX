@@ -1,6 +1,6 @@
 # Multi-stage build: compile CTX from source so the image always ships the
 # current binary (the npm launcher can lag behind the repository).
-FROM rust:1.85-slim AS builder
+FROM rust:1.90-slim AS builder
 WORKDIR /src
 COPY . .
 RUN cargo build --release
