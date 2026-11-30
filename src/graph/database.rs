@@ -1,6 +1,7 @@
 //! Embedded SQLite code graph. Versioned schema, WAL mode, batched writes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -66,7 +67,7 @@ impl FileRef {
 
 pub struct Database {
     conn: Connection,
-    path: std::path::PathBuf,
+    path: PathBuf,
 }
 
 impl std::fmt::Debug for Database {
@@ -75,29 +76,46 @@ impl std::fmt::Debug for Database {
     }
 }
 
-impl Clone for Database {
-    fn clone(&self) -> Self {
-        // SQLite is file-backed; a fresh connection over the same WAL db is
-        // an equivalent handle (open() also runs migrations, which are no-ops).
-        let root = self
-            .path
-            .parent()
-            .and_then(|p| p.parent())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        Database::open(root).expect("reopen ctx index db")
-    }
-}
-
 impl Database {
     pub fn open(root: &Path) -> CtxResult<Database> {
         let dir = root.join(".ctx");
         std::fs::create_dir_all(&dir)
             .map_err(|e| CtxError::Io(format!("creating {}: {e}", dir.display())))?;
-        let path = dir.join("index.db");
-        let conn = Connection::open(&path)?;
+        Self::open_at(&dir.join("index.db"))
+    }
+
+    /// Open a database at an explicit path (used by `init --force`, which
+    /// builds a temporary database before atomically replacing the live one).
+    pub fn open_at(path: &Path) -> CtxResult<Database> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CtxError::Io(format!("creating {}: {e}", parent.display())))?;
+        }
+        let conn = Connection::open(path)?;
+        // Concurrent `watch`/`init`/MCP writers must wait for the write lock
+        // instead of failing immediately with SQLITE_BUSY.
+        conn.busy_timeout(Duration::from_millis(5_000))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let mut db = Database { conn, path };
+        let mut db = Database {
+            conn,
+            path: path.to_path_buf(),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    /// In-memory database used by MCP when a project has not been indexed yet.
+    /// Tools can then return a clear "not indexed" result instead of silently
+    /// creating an empty on-disk index.
+    pub fn open_memory() -> CtxResult<Database> {
+        let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(Duration::from_millis(5_000))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let mut db = Database {
+            conn,
+            path: PathBuf::from(":memory:"),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -106,12 +124,26 @@ impl Database {
         root.join(DB_PATH).is_file()
     }
 
+    /// Flush the WAL into the main database before a file-level replace.
+    pub fn checkpoint(&self) -> CtxResult<()> {
+        if self.path == Path::new(":memory:") {
+            return Ok(());
+        }
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
 
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn begin(&mut self) -> CtxResult<Transaction<'_>> {
@@ -123,7 +155,12 @@ impl Database {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0);
-        if v >= SCHEMA_VERSION {
+        if v > SCHEMA_VERSION {
+            return Err(CtxError::Other(format!(
+                "index schema v{v} is newer than this ctx build (v{SCHEMA_VERSION}); upgrade ctx or run `ctx init --force`"
+            )));
+        }
+        if v == SCHEMA_VERSION {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
@@ -211,7 +248,7 @@ impl Database {
     pub fn all_files(&self) -> CtxResult<Vec<FileRecord>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, path, hash, mtime, language, size FROM files")?;
+            .prepare("SELECT id, path, hash, mtime, language, size FROM files ORDER BY path")?;
         let rows = stmt
             .query_map([], row_file)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -291,7 +328,7 @@ LIMIT ?2",
         let mut stmt = self.conn.prepare(
             "SELECT id, file_id, name, kind, signature, parent, visibility, exported,
                     start_line, end_line, start_byte, end_byte
-             FROM symbols WHERE file_id = ?1 ORDER BY start_line",
+             FROM symbols WHERE file_id = ?1 ORDER BY start_line, id",
         )?;
         let rows = stmt
             .query_map(params![file_id], row_symbol)?
@@ -303,7 +340,7 @@ LIMIT ?2",
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.file_id, s.name, s.kind, s.signature, s.parent, s.visibility, s.exported,
                     s.start_line, s.end_line, s.start_byte, s.end_byte
-             FROM symbols s WHERE s.name = ?1 ORDER BY s.start_line LIMIT ?2",
+             FROM symbols s WHERE s.name = ?1 ORDER BY s.start_line, s.file_id, s.id LIMIT ?2",
         )?;
         let rows = stmt
             .query_map(params![name, limit as i64], row_symbol)?
@@ -324,7 +361,7 @@ LIMIT ?2",
             "SELECT s.id, s.file_id, s.name, s.kind, s.signature, s.parent, s.visibility, s.exported,
                     s.start_line, s.end_line, s.start_byte, s.end_byte
              FROM symbols s WHERE s.parent = ?1 AND s.name = ?2
-             ORDER BY s.start_line LIMIT ?3",
+             ORDER BY s.start_line, s.file_id, s.id LIMIT ?3",
         )?;
         let rows = stmt
             .query_map(params![parent, name, limit as i64], row_symbol)?
@@ -349,7 +386,7 @@ LIMIT ?2",
             Some(k) => (
                 format!(
                     "{base} WHERE s.name LIKE ?1 ESCAPE '\\' AND s.kind = ?2
-                     ORDER BY CASE WHEN s.name = ?3 THEN 0 ELSE 1 END, s.start_line LIMIT ?4"
+                     ORDER BY CASE WHEN s.name = ?3 THEN 0 ELSE 1 END, s.start_line, s.file_id, s.id LIMIT ?4"
                 ),
                 vec![
                     Box::new(pattern),
@@ -361,7 +398,7 @@ LIMIT ?2",
             None => (
                 format!(
                     "{base} WHERE s.name LIKE ?1 ESCAPE '\\'
-                     ORDER BY CASE WHEN s.name = ?2 THEN 0 ELSE 1 END, s.start_line LIMIT ?3"
+                     ORDER BY CASE WHEN s.name = ?2 THEN 0 ELSE 1 END, s.start_line, s.file_id, s.id LIMIT ?3"
                 ),
                 vec![Box::new(pattern), Box::new(exact), Box::new(limit as i64)],
             ),
@@ -393,7 +430,7 @@ LIMIT ?2",
         let mut stmt = self.conn.prepare(
             "SELECT f.path, d.imported_symbol
              FROM dependencies d JOIN files f ON f.id = d.source_file_id
-             WHERE d.target_file_id = ?1 ORDER BY f.path",
+             WHERE d.target_file_id = ?1 ORDER BY f.path, d.id",
         )?;
         let rows = stmt
             .query_map(params![file_id], |r| {
@@ -410,7 +447,7 @@ LIMIT ?2",
         let mut stmt = self.conn.prepare(
             "SELECT f.path, d.imported_symbol
              FROM dependencies d JOIN files f ON f.id = d.target_file_id
-             WHERE d.source_file_id = ?1 AND d.target_file_id IS NOT NULL ORDER BY f.path",
+             WHERE d.source_file_id = ?1 AND d.target_file_id IS NOT NULL ORDER BY f.path, d.id",
         )?;
         let rows = stmt
             .query_map(params![file_id], |r| {
@@ -527,7 +564,9 @@ LIMIT ?2",
     /// Map project-relative file paths to their file ids.
     pub fn path_id_map(&self) -> CtxResult<std::collections::HashMap<String, i64>> {
         let mut map = std::collections::HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT id, path FROM files")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path FROM files ORDER BY path")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (id, path) = row?;
@@ -569,6 +608,37 @@ LIMIT ?2",
             symbols,
             dep_counts,
         })
+    }
+}
+
+/// Atomically install a rebuilt database (produced by `init --force`) as the
+/// live `.ctx/index.db`. The previous file is kept as a `.bak` until the
+/// rename succeeds; if the rename fails it is restored.
+pub fn install_index_db(root: &Path, tmp: &Path) -> CtxResult<()> {
+    let target = root.join(DB_PATH);
+    let backup = root.join(".ctx/index.db.bak");
+    let _ = std::fs::remove_file(&backup);
+
+    let had_target = target.exists();
+    if had_target {
+        std::fs::rename(&target, &backup).map_err(|e| {
+            CtxError::Io(format!("staging previous index {}: {e}", target.display()))
+        })?;
+    }
+    match std::fs::rename(tmp, &target) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(e) => {
+            if had_target {
+                let _ = std::fs::rename(&backup, &target);
+            }
+            Err(CtxError::Io(format!(
+                "installing rebuilt index {}: {e}",
+                target.display()
+            )))
+        }
     }
 }
 

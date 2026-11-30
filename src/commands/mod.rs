@@ -22,7 +22,7 @@ use crate::errors::{CtxError, CtxResult};
 use crate::git::GitRepo;
 use crate::graph::database::Database;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Project {
     pub root: PathBuf,
     pub config: Config,
@@ -55,6 +55,25 @@ impl Project {
         })
     }
 
+    /// Open a project without requiring (or creating) an on-disk index.
+    /// Used by MCP so the server can start and report "not indexed".
+    pub fn open_unindexed(root: &Path) -> CtxResult<Project> {
+        if !root.is_dir() {
+            return Err(CtxError::NotInitialized(
+                root.join(".ctx").display().to_string(),
+            ));
+        }
+        let config = Config::load(root)?;
+        let db = Database::open_memory()?;
+        let git = GitRepo::discover(root)?;
+        Ok(Project {
+            root: root.to_path_buf(),
+            config,
+            db,
+            git,
+        })
+    }
+
     pub fn require_initialized(&self) -> CtxResult<()> {
         if Database::exists(&self.root) {
             Ok(())
@@ -81,67 +100,8 @@ pub fn discover_root(cwd: &Path) -> CtxResult<PathBuf> {
     ))
 }
 
-/// Normalise a user-supplied path to a project-relative path. Accepts
-/// absolute paths and repo-relative paths and ensures the result stays
-/// inside the project. Relative arguments are interpreted relative to the
-/// current directory when possible, otherwise as project-relative.
-///
-/// Security: any argument that lexically escapes the project root (e.g.
-/// `../../etc/passwd`) is rejected with [`CtxError::PathOutsideRoot`] and is
-/// never turned into a `root.join(...)` path.
-pub fn normalize_rel_path(root: &Path, arg: &str) -> CtxResult<String> {
-    // Treat backslashes as path separators on every platform so that
-    // Windows-style traversal (..\..\etc\passwd) is rejected consistently.
-    let norm_arg = arg.replace('\\', "/");
-    let p = Path::new(&norm_arg);
-    let candidates: Vec<PathBuf> = if p.is_absolute() {
-        vec![p.to_path_buf()]
-    } else {
-        vec![
-            std::env::current_dir()
-                .unwrap_or_else(|_| root.to_path_buf())
-                .join(p),
-            root.join(p),
-        ]
-    };
-    for cand in candidates {
-        if let Some(rel) = lexically_rel(root, &cand) {
-            return Ok(rel);
-        }
-    }
-    Err(CtxError::PathOutsideRoot(arg.to_string()))
-}
-
-/// Resolve `full` to a project-relative path only when it lexically lives
-/// inside `root` (after normalising `.`/`..` segments). Returns `None` when
-/// the path is outside the root or escapes it.
-fn lexically_rel(root: &Path, full: &Path) -> Option<String> {
-    use std::path::Component;
-    let parts = |p: &Path| {
-        let mut stack: Vec<std::ffi::OsString> = Vec::new();
-        for c in p.components() {
-            match c {
-                Component::Prefix(_) | Component::RootDir => stack.clear(),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    stack.pop();
-                }
-                Component::Normal(s) => stack.push(s.to_owned()),
-            }
-        }
-        stack
-    };
-    let root_parts = parts(root);
-    let full_parts = parts(full);
-    if full_parts.len() < root_parts.len() || full_parts[..root_parts.len()] != root_parts[..] {
-        return None;
-    }
-    let rel: Vec<String> = full_parts[root_parts.len()..]
-        .iter()
-        .map(|s| s.to_string_lossy().into_owned())
-        .collect();
-    Some(rel.join("/"))
-}
+/// Re-exported for existing call sites (`commands::normalize_rel_path`).
+pub use crate::paths::{normalize_rel_path, safe_join};
 
 /// Resolve a path argument to a file record (exact path match, else LIKE).
 pub fn resolve_file(project: &Project, arg: &str) -> CtxResult<crate::graph::database::FileRecord> {
@@ -168,49 +128,14 @@ pub fn project_summary(project: &Project) -> CtxResult<serde_json::Value> {
             languages.push(lang);
         }
     }
+    languages.sort();
     Ok(serde_json::json!({
         "root": project.root.display().to_string(),
         "git": project.git.as_ref().map(|g| g.root.display().to_string()),
+        "indexed": Database::exists(&project.root),
         "files": files,
         "symbols": symbols,
         "dependencies": deps,
         "languages": languages,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_rejects_escape_attempts() {
-        let root = Path::new("/repo/proj");
-        // absolute escapes
-        assert!(normalize_rel_path(root, "/etc/passwd").is_err());
-        // relative `..` traversal
-        assert!(normalize_rel_path(root, "../../etc/passwd").is_err());
-        assert!(normalize_rel_path(root, "src/../../../../etc/passwd").is_err());
-        // windows-style separators
-        assert!(normalize_rel_path(root, r"..\..\etc\passwd").is_err());
-    }
-
-    #[test]
-    fn normalize_accepts_internal_paths() {
-        let root = Path::new("/repo/proj");
-        // project-relative
-        assert_eq!(
-            normalize_rel_path(root, "src/app.ts").unwrap(),
-            "src/app.ts"
-        );
-        // dot segments collapse
-        assert_eq!(
-            normalize_rel_path(root, "./src/./app.ts").unwrap(),
-            "src/app.ts"
-        );
-        // parent-dot within root collapses (a/../b -> b) but stays in-root
-        assert_eq!(
-            normalize_rel_path(root, "src/../util.ts").unwrap(),
-            "util.ts"
-        );
-    }
 }

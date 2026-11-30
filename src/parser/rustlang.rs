@@ -315,8 +315,9 @@ impl RustParser {
             }
             "mod_item" => {
                 if let Some(name) = node.child_by_field_name("name") {
+                    let text = node_text(&name, source.as_bytes());
                     out.push(make_symbol(
-                        &node_text(&name, source.as_bytes()),
+                        &text,
                         SymbolKind::Module,
                         node,
                         source.as_bytes(),
@@ -325,6 +326,20 @@ impl RustParser {
                         true,
                         visibility_to_opt(node_text(node, source.as_bytes())),
                     ));
+                    // `mod tests { ... }` is inline: its body is a
+                    // `declaration_list` that is part of this file. Recurse so
+                    // functions/types declared inside it are indexed. A
+                    // `mod foo;` declaration has no body and is skipped.
+                    if let Some(body) = node.child_by_field_name("body") {
+                        let prev = container.clone();
+                        *container = Some(text);
+                        for i in 0..body.named_child_count() as u32 {
+                            if let Some(c) = body.named_child(i) {
+                                self.collect(&c, source, out, container);
+                            }
+                        }
+                        *container = prev;
+                    }
                 }
             }
             _ => {}
@@ -501,5 +516,34 @@ fn rust_base_type_name(node: &Node, source: &str) -> String {
             .map(|t| node_text(&t, source.as_bytes()))
             .unwrap_or_default(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LanguageId, parse_source};
+    use std::fs;
+
+    #[test]
+    fn recursive_inline_modules() {
+        let root = std::env::temp_dir().join(format!(
+            "ctx_rust_inline_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let src =
+            "pub mod tests {\n    pub fn inner() -> i32 { 42 }\n}\n\npub fn outer() -> i32 { 0 }\n";
+        let parsed = parse_source(LanguageId::Rust, src, "src/lib.rs", &root).unwrap();
+        assert!(
+            parsed.symbols.iter().any(|s| s.name == "inner"),
+            "symbols: {:?}",
+            parsed.symbols.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert!(parsed.symbols.iter().any(|s| s.name == "outer"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -8,7 +8,7 @@ use crate::output::{Term, emit_json};
 
 pub fn cmd_skeleton(root: &Path, path: &str, stats: bool, t: &Term) -> CtxResult<()> {
     let rel = normalize_rel_path(root, path)?;
-    let full = root.join(&rel);
+    let full = crate::paths::safe_join(root, &rel)?;
     let language = language_of_path(Path::new(&rel))
         .ok_or_else(|| crate::errors::CtxError::UnsupportedLanguage(rel.clone()))?;
     let source = std::fs::read_to_string(&full)?;

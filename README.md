@@ -42,7 +42,7 @@ ctx deps src/app.py           what a file imports (and what imports it)
 ctx impact create_user        who would break if I change this?
 ctx context "add OAuth"       build a ranked context package for a task
 ctx changed                   files & symbols changed since HEAD
-ctx diff                      semantic diff of symbols between refs
+ctx diff                      signature-level diff of symbols between refs
 ctx skeleton src/models.py    body-less structural skeleton
 ctx watch                     keep the graph in sync while editing
 ctx mcp                       run the MCP server over stdio
@@ -328,7 +328,7 @@ Tools exposed:
 | `ctx_impact` | change-impact analysis (`symbol` or `path`, `depth`) |
 | `ctx_context` | ranked context package (`task`, `include_bodies`, `max_tokens`) |
 | `ctx_changed` | files & symbols changed since a ref |
-| `ctx_diff` | semantic diff of symbols between refs (single base resolves to its merge-base with HEAD) |
+| `ctx_diff` | signature-level diff of symbols between refs (single base resolves to its merge-base with HEAD) |
 | `ctx_stats` | index statistics (files, symbols, dependencies, db size) |
 
 ### opencode

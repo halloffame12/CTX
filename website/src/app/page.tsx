@@ -124,7 +124,7 @@ const CLI_HELP = [
   { text: "  impact      analyze impact of changing a symbol or file", dim: true },
   { text: "  context     build a relevance-ranked context package for a task", dim: true },
   { text: "  changed     symbols changed in the working tree or between refs", dim: true },
-  { text: "  diff        semantic diff of symbols between git refs", dim: true },
+  { text: "  diff        signature-level diff of symbols between git refs", dim: true },
   { text: "  skeleton    body-less structural skeleton of a source file", dim: true },
   { text: "  schema      print the SQLite graph schema", dim: true },
   { text: "  benchmark   re-run an index pass with timing", dim: true },

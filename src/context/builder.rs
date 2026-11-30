@@ -74,7 +74,7 @@ pub struct ContextPackage {
     pub is_estimate: bool,
     /// Whether working-tree git changes were considered in scoring.
     pub git_changes_considered: bool,
-    /// Overall confidence in the context package: "high", "medium", "low".
+    /// Overall confidence in the context package: "high", "medium" or "low".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<String>,
     /// Number of files with unresolved imports (unknown dependency boundary).
@@ -533,17 +533,14 @@ pub fn build_context_with(
         })
         .count();
 
-    // Calculate overall confidence based on direct matches, unresolved ratio, and coverage
+    // Overall confidence uses only the three published levels. Anything that
+    // is neither a strong, clean match nor a mid-size package is "low".
     let confidence = if direct_match_count == 0 || unresolved_file_count > direct_match_count / 2 {
         Some("low".to_string())
     } else if direct_match_count >= 3 && unresolved_file_count == 0 {
         Some("high".to_string())
-    } else if direct_match_count >= 2 && unresolved_file_count <= 1 {
-        Some("medium_high".to_string())
-    } else if direct_match_count == 1 && unresolved_file_count == 0 {
+    } else if unresolved_file_count <= 1 {
         Some("medium".to_string())
-    } else if direct_match_count >= 1 {
-        Some("low_medium".to_string())
     } else {
         Some("low".to_string())
     };
@@ -579,15 +576,21 @@ pub fn build_context_with(
             continue;
         };
         let Ok(opts) = read_file_skeleton(root, rel, lang) else {
+            omitted_files += 1;
             continue;
         };
         // When bodies are included the real payload is the full file, so the
         // token budget must be charged against that text, not the body-less
         // skeleton (which would under-count and blow the budget silently).
-        let included = if include_bodies {
-            std::fs::read_to_string(root.join(rel)).unwrap_or_else(|_| opts.skeleton.clone())
+        let (included, body_read_failed) = if include_bodies {
+            match crate::paths::safe_join(root, rel)
+                .and_then(|p| std::fs::read_to_string(&p).map_err(crate::errors::CtxError::from))
+            {
+                Ok(text) => (text, false),
+                Err(_) => (opts.skeleton.clone(), true),
+            }
         } else {
-            opts.skeleton
+            (opts.skeleton, false)
         };
         let included_tokens = estimate_tokens(&included);
         if included_tokens > budget {
@@ -634,13 +637,18 @@ pub fn build_context_with(
             Some("very_low".to_string()) // follow-only files have very low confidence
         };
 
+        let mut reasons = sc.reasons;
+        if body_read_failed {
+            reasons.push("body omitted: file could not be read; skeleton used instead".to_string());
+        }
+
         relevant_files.push(RelevantFile {
             path: rel.clone(),
             score: sc.score,
             language: sc.record.language.clone(),
             skeleton: included,
             tokens: included_tokens,
-            reasons: sc.reasons,
+            reasons,
             confidence: file_confidence,
             unresolved_imports: if unresolved_count > 0 {
                 Some(unresolved_count)
@@ -718,7 +726,7 @@ fn read_file_skeleton(
     rel: &str,
     lang: LanguageId,
 ) -> CtxResult<crate::context::skeleton::SkeletonResult> {
-    let path = root.join(rel);
+    let path = crate::paths::safe_join(root, rel)?;
     let data = std::fs::read_to_string(&path)
         .map_err(|e| crate::errors::CtxError::Io(format!("{}: {e}", path.display())))?;
     skeleton_for(root, rel, lang, &data)

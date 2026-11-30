@@ -50,7 +50,8 @@ pub fn changed_files(
     let mut out: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     match since {
         Some(rev) => {
-            let raw = repo.run(&["diff", "--name-status", rev])?;
+            GitRepo::validate_ref(rev)?;
+            let raw = repo.run(&["diff", "--name-status", rev, "--"])?;
             for line in raw.lines() {
                 let fields: Vec<&str> = line.split('\t').collect();
                 if fields.is_empty() {
@@ -203,12 +204,22 @@ pub fn sync_changed(repo: &GitRepo, db: &mut Database, config: &Config) -> CtxRe
     let files = changed_files(repo, None, true)?;
     for cf in &files {
         let rel = crate::indexing::scanner::normalize(&cf.path);
+        // A rename leaves the old path row behind unless it is deleted first.
+        if let Some(old) = &cf.old_path {
+            let old_rel = crate::indexing::scanner::normalize(old);
+            if old_rel != rel {
+                remove_file(&repo.root, db, &old_rel)?;
+            }
+        }
         let Some(lang) = LanguageId::from_extension(
             Path::new(&rel)
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or(""),
         ) else {
+            if cf.status == "D" {
+                remove_file(&repo.root, db, &rel)?;
+            }
             continue;
         };
         if cf.status == "D" {

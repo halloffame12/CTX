@@ -211,7 +211,7 @@ ctx changed --sync         # update the graph before comparing`}
       <Command
         name="diff"
         usage={`ctx diff [OPTIONS] [BASE] [HEAD]`}
-        summary="Semantic diff of symbols between two git refs."
+        summary="Signature-level diff of symbols between two git refs."
         flags={[
           { flag: "[BASE]", desc: "Base ref (default: HEAD; a single base is resolved to its merge-base with HEAD)" },
           { flag: "[HEAD]", desc: "Head ref (default: working tree when omitted)" },

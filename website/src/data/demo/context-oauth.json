@@ -10,7 +10,7 @@
   ],
   "budget": 12000,
   "budget_exceeded": false,
-  "confidence": "low_medium",
+  "confidence": "low",
   "direct_match_count": 9,
   "files": [
     {

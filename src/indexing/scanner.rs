@@ -19,6 +19,22 @@ pub fn is_ignored(rel: &str, config: &Config) -> bool {
     is_ignored_with_excludes(rel, &config.index.exclude)
 }
 
+/// True when `rel` is excluded by config or by the repository's `.gitignore`
+/// / `.git/info/exclude`. Used by `ctx watch`, which receives individual
+/// filesystem events and does not run the full scanner.
+pub fn is_ignored_path(root: &Path, rel: &str, config: &Config) -> bool {
+    if is_ignored(rel, config) {
+        return true;
+    }
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+    let _ = builder.add(root.join(".gitignore"));
+    let _ = builder.add(root.join(".git/info/exclude"));
+    match builder.build() {
+        Ok(gi) => gi.matched_path_or_any_parents(rel, false).is_ignore(),
+        Err(_) => false,
+    }
+}
+
 pub fn is_ignored_with_excludes(rel: &str, exclude: &[String]) -> bool {
     let segments: Vec<&str> = rel.split('/').collect();
     for seg in &segments {
@@ -48,6 +64,7 @@ pub fn scan(root: &Path, config: &Config) -> CtxResult<Vec<DiscoveredFile>> {
     let root_owned = root.to_path_buf();
     let exclude = config.index.exclude.clone();
     let follow_links = config.index.follow_symlinks;
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(true)
@@ -57,22 +74,49 @@ pub fn scan(root: &Path, config: &Config) -> CtxResult<Vec<DiscoveredFile>> {
         .git_exclude(true)
         .require_git(false)
         .follow_links(follow_links)
-        .filter_entry(move |entry| {
-            let path = entry.path();
-            if path == root_owned {
-                return true;
+        .filter_entry({
+            let root_owned = root_owned.clone();
+            let root_canon = root_canon.clone();
+            let exclude = exclude.clone();
+            move |entry| {
+                let path = entry.path();
+                if path == root_owned {
+                    return true;
+                }
+                if path.is_symlink() {
+                    if let Ok(canon) = std::fs::canonicalize(path) {
+                        if !canon.starts_with(&root_canon) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                let rel = rel_path(&root_owned, path);
+                !is_ignored_with_excludes(&rel, &exclude)
             }
-            let rel = rel_path(&root_owned, path);
-            !is_ignored_with_excludes(&rel, &exclude)
         });
     let walker = builder.build();
     let mut out = Vec::new();
+    // ...
     for entry in walker {
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
         };
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+            continue;
+        }
+        // Security: when follow_links is enabled, walkdir can descend into
+        // symlinked directories that point outside the repository. Reject any
+        // entry whose canonical location is not inside the canonical root so
+        // external files can never be indexed, even if follow_symlinks is on.
+        let entry_path = entry.path();
+        if let Ok(canon) = std::fs::canonicalize(entry_path) {
+            if !canon.starts_with(&root_canon) {
+                continue;
+            }
+        } else {
             continue;
         }
         let Some(language) = language_of_path(entry.path()) else {
@@ -86,9 +130,8 @@ pub fn scan(root: &Path, config: &Config) -> CtxResult<Vec<DiscoveredFile>> {
             Ok(m) => m,
             Err(_) => continue,
         };
-        if meta.len() == 0 {
-            // keep zero-length files out of the graph (nothing to index)
-        }
+        // Empty files are still recorded: they are valid graph nodes with no
+        // symbols, and `ctx stats`/`doctor` should see them.
         let mtime = meta.modified().ok().and_then(file_mtime_secs).unwrap_or(0);
         out.push(DiscoveredFile {
             rel_path: rel,

@@ -49,11 +49,15 @@ pub fn symbol_diff(
     // The label keeps what the user typed; git ops use the resolved commit.
     let (base_label, base) = match (base, head) {
         (Some(b), None) => {
+            GitRepo::validate_ref(b)?;
             let label = b.to_string();
             let resolved = merge_base(repo, b, "HEAD")?.unwrap_or_else(|| b.to_string());
             (label, resolved)
         }
         (b, _) => {
+            if let Some(b) = b {
+                GitRepo::validate_ref(b)?;
+            }
             let label = b.unwrap_or("HEAD").to_string();
             (label.clone(), label)
         }
@@ -61,7 +65,10 @@ pub fn symbol_diff(
     // Two-ref diff (base..head): both sides come from git history.
     // Single-ref diff (base..worktree): the "new" side is the working tree.
     let (head_label, files, resolve_head) = match head {
-        Some(h) => (h.to_string(), diff_between(repo, &base, h)?, true),
+        Some(h) => {
+            GitRepo::validate_ref(h)?;
+            (h.to_string(), diff_between(repo, &base, h)?, true)
+        }
         None => (
             "worktree".to_string(),
             changed_files(repo, Some(&base), false)?,
@@ -100,8 +107,9 @@ pub fn symbol_diff(
             // both sides are historical: read "new" content from the head ref
             repo.show(&head_label, rel)?
         } else {
-            // working tree
-            std::fs::read_to_string(root.join(rel))
+            // working tree (refuse symlinks that escape the project root)
+            crate::paths::safe_join(root, rel)
+                .and_then(|p| std::fs::read_to_string(&p).map_err(crate::errors::CtxError::from))
                 .unwrap_or_else(|_| repo.show(&base, rel).unwrap_or_default())
         };
 
@@ -144,6 +152,8 @@ pub fn symbol_diff(
 
 /// Best common ancestor of two refs; None when histories are unrelated.
 fn merge_base(repo: &GitRepo, a: &str, b: &str) -> CtxResult<Option<String>> {
+    GitRepo::validate_ref(a)?;
+    GitRepo::validate_ref(b)?;
     match repo.run(&["merge-base", a, b]) {
         Ok(mb) => {
             let t = mb.trim().to_string();
@@ -160,7 +170,9 @@ fn diff_between(
     head: &str,
 ) -> CtxResult<Vec<crate::git::changed::ChangedFile>> {
     use std::collections::BTreeMap;
-    let raw = repo.run(&["diff", "--name-status", base, head])?;
+    GitRepo::validate_ref(base)?;
+    GitRepo::validate_ref(head)?;
+    let raw = repo.run(&["diff", "--name-status", base, head, "--"])?;
     let mut out: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     for line in raw.lines() {
         let fields: Vec<&str> = line.split('\t').collect();

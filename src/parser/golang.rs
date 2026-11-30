@@ -96,15 +96,24 @@ fn go_internal_file(root: &Path, rest: &str) -> Option<String> {
     if dir.is_dir()
         && let Ok(read) = std::fs::read_dir(&dir)
     {
-        for entry in read.flatten() {
-            let p = entry.path();
-            if p.extension().map(|e| e == "go").unwrap_or(false) {
-                let rel = p
-                    .strip_prefix(root)
-                    .map(|q| q.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                return Some(crate::parser::resolve::normalize_rel(&rel));
-            }
+        let mut files: Vec<std::path::PathBuf> = read
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| p.extension().map(|e| e == "go").unwrap_or(false))
+            .collect();
+        // `read_dir` order is filesystem-dependent; sort so the same package
+        // always resolves to the same representative file.
+        files.sort();
+        if let Some(p) = files
+            .iter()
+            .find(|p| !p.to_string_lossy().ends_with("_test.go"))
+            .or_else(|| files.first())
+        {
+            let rel = p
+                .strip_prefix(root)
+                .map(|q| q.to_string_lossy().to_string())
+                .unwrap_or_default();
+            return Some(crate::parser::resolve::normalize_rel(&rel));
         }
     }
     None
@@ -158,11 +167,17 @@ impl super::traits::LanguageParser for GoParser {
             if n.kind() != "import_spec" {
                 return;
             }
-            let Some(path_node) = n.named_child(0) else {
+            // `import alias "path"` stores the alias in the `name` field and
+            // the import string in the `path` field. Reading named_child(0)
+            // would read the alias instead of the path.
+            let path_node = n.child_by_field_name("path").or_else(|| n.named_child(0));
+            let Some(path_node) = path_node else {
                 return;
             };
             let path = node_text(&path_node, source.as_bytes())
+                .trim()
                 .trim_matches('"')
+                .trim_matches('`')
                 .to_string();
             if path.is_empty() || path == "C" {
                 return;
@@ -415,5 +430,58 @@ fn base_type_node<'t>(node: &Node<'t>) -> Node<'t> {
     match node.kind() {
         "pointer_type" | "array_type" => node.named_child(0).unwrap_or(*node),
         _ => *node,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LanguageId, parse_source};
+    use std::fs;
+
+    #[test]
+    fn aliased_import_resolves_to_path_field() {
+        let root = std::env::temp_dir().join(format!(
+            "ctx_go_alias_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(
+            root.join("pkg/util.go"),
+            "package pkg\n\nfunc Helper() {}\n",
+        )
+        .unwrap();
+        let src = "package main\n\nimport (\n    p \"demo/pkg\"\n)\n\nfunc main() { p.Helper() }\n";
+        let parsed = parse_source(LanguageId::Go, src, "main.go", &root).unwrap();
+        assert!(
+            parsed
+                .dependencies
+                .iter()
+                .any(|d| d.source_raw == "demo/pkg"),
+            "dependencies: {:?}",
+            parsed.dependencies
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deterministic_package_file_selection() {
+        let root = std::env::temp_dir().join(format!(
+            "ctx_go_pkg_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/z_test.go"), "package pkg\n").unwrap();
+        fs::write(root.join("pkg/a.go"), "package pkg\n").unwrap();
+        let got = super::go_internal_file(&root, "pkg").unwrap();
+        assert!(got.ends_with("a.go"), "got {got}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -44,7 +44,7 @@ enum Command {
     Init {
         /// Directory to initialize (default: current directory)
         path: Option<PathBuf>,
-        /// Recreate the index and config even if they exist
+        /// Rebuild the index from scratch (the config is kept)
         #[arg(long)]
         force: bool,
     },
@@ -88,7 +88,7 @@ enum Command {
         incoming: bool,
     },
 
-    /// Analyze impact of changing a symbol or file
+    /// Analyze file-level impact of changing a symbol or file
     Impact {
         /// Symbol name or file path to change
         target: String,
@@ -122,7 +122,7 @@ enum Command {
         sync: bool,
     },
 
-    /// Semantic diff of symbols between two git refs
+    /// Signature-level diff of symbols between two git refs
     Diff {
         /// Base ref (default: HEAD; a single base is resolved to its merge-base with HEAD)
         base: Option<String>,
@@ -244,12 +244,11 @@ pub fn run() -> CtxResult<()> {
             commands::benchmark::cmd_benchmark(&project, &t)?;
         }
         Command::Watch => {
-            let project = Project::open(&cwd, cli.root.as_deref())?;
+            let project = open(&cwd, cli.root.as_deref(), true)?;
             commands::watch::cmd_watch(&project, &t)?;
         }
         Command::Mcp => {
-            let project = open(&cwd, cli.root.as_deref(), true)?;
-            commands::mcp::cmd_mcp(&project, cli.root.as_deref())?;
+            commands::mcp::cmd_mcp(&cwd, cli.root.as_deref())?;
         }
         Command::Doctor => {
             commands::doctor::cmd_doctor(&cwd, cli.root.as_deref(), &t)?;

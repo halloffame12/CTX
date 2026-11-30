@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -7,7 +6,7 @@ use notify::{EventHandler, RecursiveMode, Result as NotifyResult, Watcher};
 use crate::commands::Project;
 use crate::errors::CtxResult;
 use crate::graph::database::{Database, FileRecord};
-use crate::indexing::scanner::rel_path;
+use crate::indexing::scanner::{is_ignored_path, rel_path};
 use crate::output::{Default, Term};
 
 struct Sink(mpsc::Sender<NotifyResult<notify::Event>>);
@@ -74,11 +73,17 @@ fn flush(project: &Project, pending: &mut Vec<std::path::PathBuf>, t: &Term) {
     paths.dedup();
     let mut db = match Database::open(&project.root) {
         Ok(d) => d,
-        Err(_) => return,
+        Err(e) => {
+            t.e(&format!("watch: cannot open index: {e}"));
+            return;
+        }
     };
     for path in paths {
         let rel = rel_path(&project.root, &path);
         if rel.starts_with(".ctx/") {
+            continue;
+        }
+        if is_ignored_path(&project.root, &rel, &project.config) {
             continue;
         }
         handle_change(project, &mut db, &rel, t);
@@ -86,7 +91,10 @@ fn flush(project: &Project, pending: &mut Vec<std::path::PathBuf>, t: &Term) {
 }
 
 fn emit_watch_json(value: &serde_json::Value) {
-    println!("{}", serde_json::to_string(value).unwrap_or_default());
+    match serde_json::to_string(value) {
+        Ok(s) => println!("{s}"),
+        Err(e) => eprintln!("watch: failed to serialize event: {e}"),
+    }
 }
 
 fn handle_change(project: &Project, db: &mut Database, rel: &str, t: &Term) {
@@ -95,13 +103,20 @@ fn handle_change(project: &Project, db: &mut Database, rel: &str, t: &Term) {
         // directory-level events are noisy; ignore (files carry the change)
         return;
     }
+    if is_ignored_path(&project.root, rel, &project.config) {
+        return;
+    }
     if !full.exists() {
         if let Ok(Some(_)) = db.file_by_path(rel) {
-            let _ = crate::indexing::incremental::remove_file(&project.root, db, rel);
-            if t.is_json() {
-                emit_watch_json(&serde_json::json!({ "event": "deleted", "path": rel }));
-            } else {
-                t.p(&format!("{} deleted: {rel}", t.style(Default::RED, "×")));
+            match crate::indexing::incremental::remove_file(&project.root, db, rel) {
+                Ok(()) => {
+                    if t.is_json() {
+                        emit_watch_json(&serde_json::json!({ "event": "deleted", "path": rel }));
+                    } else {
+                        t.p(&format!("{} deleted: {rel}", t.style(Default::RED, "×")));
+                    }
+                }
+                Err(e) => t.e(&format!("watch: failed to remove {rel}: {e}")),
             }
         }
         return;
@@ -160,11 +175,4 @@ fn handle_change(project: &Project, db: &mut Database, rel: &str, t: &Term) {
             }
         }
     }
-}
-
-pub fn watch_loop(project: &Project, t: &Term) -> CtxResult<()> {
-    let _ = Path::new("");
-    let _ = project;
-    let _ = t;
-    Ok(())
 }

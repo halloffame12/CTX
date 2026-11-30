@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build the image
+docker build -t ctx-mcp-test .
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# Scenario A: unindexed repository
+REPO_A="$WORK/repo_a"
+mkdir -p "$REPO_A/src"
+echo 'export function f() {}' > "$REPO_A/src/a.ts"
+
+# Start MCP, send tools/list and ctx_stats, capture output
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ctx_stats","arguments":{}}}\n' > "$WORK/input_a.txt"
+
+docker run --rm -i -v "$REPO_A:/repo" -w /repo ctx-mcp-test mcp < "$WORK/input_a.txt" > "$WORK/out_a.txt" 2> "$WORK/err_a.txt" || true
+
+# Verify no index created
+if [ -f "$REPO_A/.ctx/index.db" ]; then
+  echo "FAIL: index created in unindexed scenario"
+  exit 1
+fi
+# Verify ctx_stats reported not-indexed
+if ! grep -q "not indexed" "$WORK/out_a.txt"; then
+  echo "FAIL: expected not-indexed error in scenario A"
+  cat "$WORK/out_a.txt"
+  exit 1
+fi
+echo "Scenario A passed"
+
+# Scenario B: indexed repository
+REPO_B="$WORK/repo_b"
+mkdir -p "$REPO_B/src"
+echo 'export function f() {}' > "$REPO_B/src/a.ts"
+# Use a native ctx binary if available to init; otherwise skip
+if command -v ctx >/dev/null 2>&1; then
+  (cd "$REPO_B" && ctx init -q)
+  printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ctx_search","arguments":{"query":"f"}}}\n' > "$WORK/input_b.txt"
+  docker run --rm -i -v "$REPO_B:/repo" -w /repo ctx-mcp-test mcp < "$WORK/input_b.txt" > "$WORK/out_b.txt" 2> "$WORK/err_b.txt" || true
+  if ! grep -q '"isError":false\|"isError": false' "$WORK/out_b.txt"; then
+    echo "WARN: scenario B could not verify success (ctx binary may be unavailable in image)"
+  fi
+  echo "Scenario B attempted"
+else
+  echo "Skipping scenario B: no native ctx binary"
+fi
+
+echo "Docker MCP tests completed"

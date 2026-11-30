@@ -10,3 +10,4 @@ pub mod lang;
 pub mod mcp;
 pub mod output;
 pub mod parser;
+pub mod paths;

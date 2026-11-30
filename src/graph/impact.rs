@@ -1,7 +1,7 @@
 //! Impact analysis: walk the inverted dependency graph from a changed symbol
 //! or file, collecting affected files and symbols.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::errors::CtxResult;
 use crate::graph::database::{Database, SymbolRow};
@@ -38,15 +38,17 @@ pub struct ImpactedFile {
 
 #[derive(Debug, Clone)]
 pub struct Graph {
-    /// file_id -> set of file_ids that depend on it
-    dependents: HashMap<i64, HashSet<i64>>,
+    /// file_id -> sorted set of file_ids that depend on it. A `BTreeSet` makes
+    /// BFS iteration independent of the per-process hasher seed, so identical
+    /// graphs always produce identical reports.
+    dependents: BTreeMap<i64, BTreeSet<i64>>,
     /// file_id -> path
     paths: HashMap<i64, String>,
 }
 
 impl Graph {
     pub fn build(db: &Database) -> CtxResult<Graph> {
-        let mut dependents: HashMap<i64, HashSet<i64>> = HashMap::new();
+        let mut dependents: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
         let mut paths = HashMap::new();
         for file in db.all_files()? {
             paths.insert(file.id, file.path);
@@ -160,9 +162,11 @@ pub fn impact(
     // (target file + every reachable dependent). These edges can't be walked,
     // so their downstream impact is UNKNOWN by definition.
     let mut unknown: Vec<UnknownDep> = Vec::new();
-    let mut seen_unknown: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+    let mut seen_unknown: HashSet<(i64, i64)> = HashSet::new();
     let mut affected: Vec<i64> = vec![file_id];
     affected.extend(reach.iter().map(|(fid, _)| *fid));
+    affected.sort_unstable();
+    affected.dedup();
     for fid in affected {
         let Some(path) = graph.paths.get(&fid) else {
             continue;
@@ -180,6 +184,25 @@ pub fn impact(
                 source_raw: dep.source_raw,
             });
         }
+    }
+    // Deterministic report order: (source, type, raw) keeps identical inputs
+    // byte-identical across processes and hash seeds.
+    unknown.sort_by(|a, b| {
+        a.source
+            .cmp(&b.source)
+            .then(a.dependency_type.cmp(&b.dependency_type))
+            .then(a.source_raw.cmp(&b.source_raw))
+    });
+    unknown.dedup_by(|a, b| {
+        a.source == b.source
+            && a.dependency_type == b.dependency_type
+            && a.source_raw == b.source_raw
+    });
+
+    // The BFS itself is deterministic now, but path ordering is the contract
+    // users and tests observe, so sort explicitly.
+    for bucket in [&mut direct, &mut indirect, &mut tests] {
+        bucket.sort_by(|a, b| a.distance.cmp(&b.distance).then(a.path.cmp(&b.path)));
     }
 
     Ok(ImpactReport {

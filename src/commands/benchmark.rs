@@ -72,7 +72,10 @@ pub fn cmd_benchmark(project: &Project, t: &Term) -> CtxResult<()> {
 
     let now = Instant::now();
     for f in db.all_files()?.into_iter().take(5) {
-        let full = project.root.join(&f.path);
+        let full = match crate::paths::safe_join(&project.root, &f.path) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
         if full.exists()
             && let Some(lang) = crate::lang::language_of_path(&full)
             && let Ok(src) = std::fs::read_to_string(&full)

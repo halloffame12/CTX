@@ -38,6 +38,27 @@ impl GitRepo {
         self.root.join(".git").is_dir()
     }
 
+    /// Reject refs that could be parsed by git as options or that would change
+    /// the meaning of `rev:path` (e.g. `--output=/tmp/x`, `HEAD:file`).
+    /// Git refs themselves cannot start with `-` or contain `:`/control chars,
+    /// so this only rejects hostile input.
+    pub fn validate_ref(rev: &str) -> CtxResult<()> {
+        if rev.is_empty() {
+            return Err(CtxError::Git("empty git ref".into()));
+        }
+        if rev.starts_with('-') {
+            return Err(CtxError::Git(format!(
+                "invalid git ref `{rev}`: refs must not start with `-`"
+            )));
+        }
+        if rev.contains(':') || rev.chars().any(|c| c.is_control()) {
+            return Err(CtxError::Git(format!(
+                "invalid git ref `{rev}`: refs must not contain `:` or control characters"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn run(&self, args: &[&str]) -> CtxResult<String> {
         let mut cmd = Command::new("git");
         cmd.current_dir(&self.root);
@@ -59,6 +80,7 @@ impl GitRepo {
     /// Read a file's content at `rev` (a ref or commit). Empty string if not
     /// present at that revision.
     pub fn show(&self, rev: &str, path: &str) -> CtxResult<String> {
+        GitRepo::validate_ref(rev)?;
         let spec = format!("{rev}:{path}");
         let out = Command::new("git")
             .arg("cat-file")
@@ -71,5 +93,22 @@ impl GitRepo {
             return Ok(String::new());
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_ref_rejects_option_injection() {
+        assert!(GitRepo::validate_ref("HEAD").is_ok());
+        assert!(GitRepo::validate_ref("main").is_ok());
+        assert!(GitRepo::validate_ref("HEAD~5").is_ok());
+        assert!(GitRepo::validate_ref("--output=/tmp/x").is_err());
+        assert!(GitRepo::validate_ref("-p").is_err());
+        assert!(GitRepo::validate_ref("HEAD:src/lib.rs").is_err());
+        assert!(GitRepo::validate_ref("HEAD\n--output=x").is_err());
+        assert!(GitRepo::validate_ref("").is_err());
     }
 }

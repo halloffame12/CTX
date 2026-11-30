@@ -2670,3 +2670,149 @@ fn files_like_with_kind_filters_by_symbol_kind() {
         interface_paths
     );
 }
+
+#[test]
+fn impact_output_is_deterministic_across_runs() {
+    let root = fixture();
+    let config = Config::default();
+    run_index(&root, &config).unwrap();
+    let db = ctx::graph::database::Database::open(&root).unwrap();
+
+    let (path, id, _) = resolve_target(&db, "create_user").unwrap().expect("symbol");
+    let r1 = impact(&db, &path, id, None, 3).unwrap();
+    let r2 = impact(&db, &path, id, None, 3).unwrap();
+    let j1 = serde_json::to_string(&r1).unwrap();
+    let j2 = serde_json::to_string(&r2).unwrap();
+    assert_eq!(j1, j2, "impact JSON must be byte-identical");
+}
+
+#[test]
+fn context_body_fallback_reason_present_on_read_failure() {
+    let root = fixture();
+    let config = Config::default();
+    run_index(&root, &config).unwrap();
+    let db = ctx::graph::database::Database::open(&root).unwrap();
+    let pkg = ctx::context::build_context_with(
+        &db,
+        &root,
+        "create user",
+        &config,
+        true,
+        Some(12000),
+        None,
+    )
+    .unwrap();
+    assert!(!pkg.files.is_empty(), "context should include files");
+    for f in &pkg.files {
+        for r in &f.reasons {
+            assert!(
+                !r.contains("could not be read"),
+                "no read failure expected in clean fixture: {r}"
+            );
+        }
+    }
+}
+
+#[test]
+fn symlink_external_file_not_indexed() {
+    let root = temp_root("symlink_ext_file");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    write(&root, "src/ok.py", "def ok(): return 1\n");
+    let outside = temp_root("symlink_outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.py"), "def secret(): return 42\n").unwrap();
+
+    let link = root.join("src/escape.py");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(outside.join("secret.py"), &link).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file(outside.join("secret.py"), &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let created = false;
+    if !created {
+        eprintln!("skipping symlink test: unsupported or insufficient privileges");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        return;
+    }
+
+    let config = Config::default();
+    let _report = run_index(&root, &config).unwrap();
+    let db = ctx::graph::database::Database::open(&root).unwrap();
+    assert!(
+        db.file_by_path("src/escape.py").unwrap().is_none(),
+        "external symlink must not be indexed"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn symlink_external_dir_not_traversed() {
+    let root = temp_root("symlink_ext_dir");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    write(&root, "src/ok.py", "def ok(): return 1\n");
+    let outside = temp_root("symlink_outside_dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.py"), "def secret(): return 42\n").unwrap();
+
+    let link = root.join("src/escapedir");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_dir(&outside, &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let created = false;
+    if !created {
+        eprintln!("skipping symlink test: unsupported or insufficient privileges");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        return;
+    }
+
+    let mut config = Config::default();
+    config.index.follow_symlinks = true;
+    let _report = run_index(&root, &config).unwrap();
+    let db = ctx::graph::database::Database::open(&root).unwrap();
+    assert!(
+        db.file_by_path("src/escapedir/secret.py")
+            .unwrap()
+            .is_none(),
+        "external dir symlink must not be traversed"
+    );
+    assert!(db.file_by_path("src/ok.py").unwrap().is_some());
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn symlink_ancestor_loop_does_not_hang() {
+    let root = temp_root("symlink_loop");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    write(&root, "src/ok.py", "def ok(): return 1\n");
+    let link = root.join("src/loop");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&root, &link).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_dir(&root, &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let created = false;
+    if !created {
+        eprintln!("skipping symlink test: unsupported or insufficient privileges");
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+
+    let mut config = Config::default();
+    config.index.follow_symlinks = true;
+    let report = run_index(&root, &config).unwrap();
+    assert!(
+        report.total_files < 100,
+        "no infinite traversal: {}",
+        report.total_files
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

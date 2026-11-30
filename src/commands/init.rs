@@ -24,9 +24,13 @@ pub fn cmd_init(
         )));
     }
     let config = if force {
-        let mut c = Config::default();
-        c.index.exclude = Config::default().index.exclude.clone();
-        c
+        // `--force` rebuilds the *index* but keeps a user's `.ctx/config.toml`.
+        // Only fall back to defaults when no config exists yet.
+        if root.join(".ctx/config.toml").is_file() {
+            Config::load(&root)?
+        } else {
+            Config::default()
+        }
     } else {
         Config::load(&root)?
     };

@@ -63,7 +63,7 @@ glama.json           # Glama ownership claim (maintainers list — do not remove
 
 ```bash
 cargo build
-cargo test --lib --test integration --test skeleton   # 110 tests, must all pass
+cargo test --lib --test integration --test skeleton   # 117 tests, must all pass
 cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --check
 ```
