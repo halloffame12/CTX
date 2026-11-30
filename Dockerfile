@@ -1,9 +1,12 @@
-FROM ubuntu:24.04
+# Multi-stage build: compile CTX from source so the image always ships the
+# current binary (the npm launcher can lag behind the repository).
+FROM rust:1.85-slim AS builder
+WORKDIR /src
+COPY . .
+RUN cargo build --release
 
-RUN apt-get update && apt-get install -y nodejs npm && rm -rf /var/lib/apt/lists/*
-
-# CTX is distributed as the ctxai-cli npm package and launched over stdio
-# (see server.json). This image mirrors that launch command so Glama (and any
-# containerized MCP client) can build and introspect the server reproducibly.
-ENTRYPOINT ["npx"]
-CMD ["-y", "ctxai-cli", "mcp"]
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/release/ctx /usr/local/bin/ctx
+ENTRYPOINT ["ctx"]
+CMD ["mcp"]

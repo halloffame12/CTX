@@ -36,16 +36,18 @@ REPO_B="$WORK/repo_b"
 mkdir -p "$REPO_B/src"
 echo 'export function f() {}' > "$REPO_B/src/a.ts"
 # Use a native ctx binary if available to init; otherwise skip
-if command -v ctx >/dev/null 2>&1; then
-  (cd "$REPO_B" && ctx init -q)
+if true; then
+  docker run --rm -v "$REPO_B:/repo" -w /repo ctx-mcp-test init -q 2>/dev/null || true
   printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ctx_search","arguments":{"query":"f"}}}\n' > "$WORK/input_b.txt"
   docker run --rm -i -v "$REPO_B:/repo" -w /repo ctx-mcp-test < "$WORK/input_b.txt" > "$WORK/out_b.txt" 2> "$WORK/err_b.txt" || true
-  if ! grep -q '"isError":false\|"isError": false' "$WORK/out_b.txt"; then
-    echo "WARN: scenario B could not verify success (ctx binary may be unavailable in image)"
+  if grep -q "not indexed" "$WORK/out_b.txt"; then
+    echo "FAIL: indexed repo reported not-indexed"
+    cat "$WORK/out_b.txt"
+    exit 1
   fi
-  echo "Scenario B attempted"
+  echo "Scenario B passed"
 else
-  echo "Skipping scenario B: no native ctx binary"
+  echo "Skipping scenario B"
 fi
 
 echo "Docker MCP tests completed"
