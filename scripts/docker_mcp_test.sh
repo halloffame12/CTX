@@ -25,7 +25,8 @@ fi
 # Verify ctx_stats reported not-indexed
 if ! grep -q "not indexed" "$WORK/out_a.txt"; then
   echo "FAIL: expected not-indexed error in scenario A"
-  cat "$WORK/out_a.txt"
+  echo "--- stdout ---"; cat "$WORK/out_a.txt"
+  echo "--- stderr ---"; cat "$WORK/err_a.txt"
   exit 1
 fi
 echo "Scenario A passed"
